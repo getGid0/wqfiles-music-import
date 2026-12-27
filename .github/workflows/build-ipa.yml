@@ -1,0 +1,25 @@
+name: Build WQFiles IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip source
+        run: unzip -q source.zip
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build IPA
+        working-directory: WQFiles-fork
+        run: bash build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WQFiles-music-import-ipa
+          path: WQFiles-fork/WQFiles.ipa
