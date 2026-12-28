@@ -15,7 +15,7 @@ jobs:
       - name: Show Xcode version
         run: xcodebuild -version
 
-      -       - name: Build IPA
+      - name: Build IPA
         working-directory: WQFiles-fork
         env:
           WQ_SKIP_PREFLIGHT: "1"
