@@ -5,12 +5,12 @@ on:
 
 jobs:
   build:
-    runs-on: macos-26-intel
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
       - name: Unzip source
-        run: unzip -q source.zip
+        run: unzip -o source.zip
 
       - name: Show Xcode version
         run: xcodebuild -version
@@ -21,7 +21,8 @@ jobs:
           WQ_SKIP_PREFLIGHT: "1"
         run: bash build.sh
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
         with:
           name: WQFiles-music-import-ipa
           path: WQFiles-fork/WQFiles.ipa
