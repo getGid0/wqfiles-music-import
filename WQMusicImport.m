@@ -1410,6 +1410,18 @@ static NSString *WQSHA1Hex(NSData *data) {
                             albumEntityPID:albumPID db:db];
     }
     if (ok && !alreadyImported) {
+        // Album/artist views use representative_item_pid to find artwork;
+        // cloned entities still point at the template song.
+        for (NSArray *pair in @[@[@"album", @"album_pid", @(albumPID)],
+                                @[@"item_artist", @"item_artist_pid", @(artistPID)],
+                                @[@"album_artist", @"album_artist_pid", @(albumArtistPID)],
+                                @[@"composer", @"composer_pid", @(composerPID)]]) {
+            [self execSQL:[NSString stringWithFormat:
+                @"UPDATE %@ SET representative_item_pid=%lld WHERE %@=%lld",
+                pair[0], newPID, pair[1], [pair[2] longLongValue]] db:db];
+        }
+    }
+    if (ok && !alreadyImported) {
         // Tell Music the library changed, the way deletions do, so album
         // views refresh without needing a delete to force it.
         NSDictionary *maxRev = [self firstRowForSQL:
