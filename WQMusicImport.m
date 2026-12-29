@@ -782,13 +782,14 @@ static NSString *WQSHA1Hex(NSData *data) {
     // Match the template's naming: stem length and no extension when the
     // template has none.
     NSString *templateStem = relativePath.lastPathComponent.stringByDeletingPathExtension;
+    // Apple's artwork filename is the last 38 hex chars of SHA1(token),
+    // confirmed on-device. Music computes it from the token, so a random
+    // stem is never found.
     NSString *stem = token;
     if (templateStem.length >= 8 && templateStem.length != token.length) {
-        NSMutableString *s = [NSMutableString stringWithCapacity:templateStem.length];
-        const char *digits = "0123456789abcdef";
-        for (NSUInteger i = 0; i < templateStem.length; i++)
-            [s appendFormat:@"%c", digits[arc4random_uniform(16)]];
-        stem = s;
+        NSString *sha = WQSHA1Hex([token dataUsingEncoding:NSUTF8StringEncoding]);
+        stem = sha.length >= templateStem.length
+            ? [sha substringFromIndex:sha.length - templateStem.length] : sha;
     }
     NSString *fileName = templateExt.length
         ? [NSString stringWithFormat:@"%@.%@", stem, ext] : stem;
