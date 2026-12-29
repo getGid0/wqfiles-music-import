@@ -788,8 +788,14 @@ static NSString *WQSHA1Hex(NSData *data) {
     NSString *stem = token;
     if (templateStem.length >= 8 && templateStem.length != token.length) {
         NSString *sha = WQSHA1Hex([token dataUsingEncoding:NSUTF8StringEncoding]);
-        stem = sha.length >= templateStem.length
-            ? [sha substringFromIndex:sha.length - templateStem.length] : sha;
+        if (sha.length > templateStem.length) {
+            // Directory is the SHA1 prefix, stem is the rest:
+            // token 100 -> SHA1 310b86... -> path 31/0b86...
+            dir = [sha substringToIndex:sha.length - templateStem.length];
+            stem = [sha substringFromIndex:sha.length - templateStem.length];
+        } else {
+            stem = sha;
+        }
     }
     NSString *fileName = templateExt.length
         ? [NSString stringWithFormat:@"%@.%@", stem, ext] : stem;
