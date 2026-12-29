@@ -1078,6 +1078,29 @@ static NSString *WQSHA1Hex(NSData *data) {
         [self log:@"Artwork: database rows failed; cover skipped."];
         return destPath; // caller withdraws the file on overall failure only
     }
+    // Diagnostic: dump artwork registration + library counters so we can
+    // see what Apple allocated for the template vs what we allocated.
+    for (NSString *q in @[
+        @"SELECT entity_type, artwork_type, available_artwork_token, fetchable_artwork_token, fetchable_artwork_source_type, artwork_variant_type FROM best_artwork_token",
+        @"SELECT entity_type, artwork_type, artwork_token, artwork_source_type, artwork_variant_type FROM artwork_token",
+        @"SELECT artwork_token, artwork_source_type, relative_path, artwork_type, artwork_variant_type, length(interest_data) FROM artwork",
+        @"SELECT * FROM library_property",
+    ]) {
+        sqlite3_stmt *st = NULL;
+        if (sqlite3_prepare_v2(db, q.UTF8String, -1, &st, NULL) == SQLITE_OK) {
+            int cols = sqlite3_column_count(st);
+            while (sqlite3_step(st) == SQLITE_ROW) {
+                NSMutableArray *vals = [NSMutableArray array];
+                for (int i = 0; i < cols; i++) {
+                    const unsigned char *t = sqlite3_column_text(st, i);
+                    [vals addObject:t ? @( (const char *)t) : @"NULL"];
+                }
+                [self log:[NSString stringWithFormat:@"Diag: %@",
+                    [vals componentsJoinedByString:@" | "]]];
+            }
+        }
+        if (st) sqlite3_finalize(st);
+    }
     [self log:@"Artwork attached."];
     return destPath;
 }
