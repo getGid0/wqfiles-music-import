@@ -2,6 +2,10 @@ name: Build WQFiles IPA
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - "WQMusicImport.m"
+      - ".github/workflows/build-ipa.yml"
 
 jobs:
   build:
@@ -11,6 +15,9 @@ jobs:
 
       - name: Unzip source
         run: unzip -o source.zip
+
+      - name: Apply latest Music Import code
+        run: cp WQMusicImport.m WQFiles-fork/WQMusicImport.m
 
       - name: Show Xcode version
         run: xcodebuild -version
