@@ -1103,6 +1103,7 @@ static NSString *WQSHA1Hex(NSData *data) {
         @"SELECT entity_type, artwork_type, artwork_token, artwork_source_type, artwork_variant_type FROM artwork_token",
         @"SELECT artwork_token, artwork_source_type, relative_path, artwork_type, artwork_variant_type, length(interest_data) FROM artwork",
         @"SELECT * FROM library_property",
+        @"SELECT revision, entity_pid, deleted, class, revision_type FROM entity_revision ORDER BY revision DESC LIMIT 15",
     ]) {
         sqlite3_stmt *st = NULL;
         if (sqlite3_prepare_v2(db, q.UTF8String, -1, &st, NULL) == SQLITE_OK) {
