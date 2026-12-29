@@ -1409,6 +1409,19 @@ static NSString *WQSHA1Hex(NSData *data) {
                            targetAlbumPID:targetItemPID
                             albumEntityPID:albumPID db:db];
     }
+    if (ok && !alreadyImported) {
+        // Tell Music the library changed, the way deletions do, so album
+        // views refresh without needing a delete to force it.
+        NSDictionary *maxRev = [self firstRowForSQL:
+            @"SELECT COALESCE(MAX(revision),0) AS m FROM entity_revision" db:db];
+        long long rev = [maxRev[@"m"] longLongValue];
+        [self execSQL:[NSString stringWithFormat:
+            @"INSERT INTO entity_revision (revision, entity_pid, deleted, class, revision_type) VALUES (%lld, %lld, 0, 0, 0)",
+            rev + 2, newPID] db:db];
+        [self execSQL:[NSString stringWithFormat:
+            @"INSERT INTO entity_revision (revision, entity_pid, deleted, class, revision_type) VALUES (%lld, %lld, 0, 1, 0)",
+            rev + 4, albumPID] db:db];
+    }
     if (ok) ok = [self execSQL:@"COMMIT" db:db];
     else [self execSQL:@"ROLLBACK" db:db];
     if (!ok) {
