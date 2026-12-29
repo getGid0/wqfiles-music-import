@@ -716,6 +716,7 @@ static NSString *WQSHA1Hex(NSData *data) {
                                  ext:(NSString *)ext
                     templateAlbumPID:(long long)templateAlbumPID
                       targetAlbumPID:(long long)targetAlbumPID
+                       albumEntityPID:(long long)albumEntityPID
                                   db:(sqlite3 *)db
 {
     if (!artworkData.length || !targetAlbumPID) return nil;
@@ -1076,6 +1077,21 @@ static NSString *WQSHA1Hex(NSData *data) {
             // makes Music try to fetch instead of using the local file.
             @"fetchable_artwork_token": @""} db:db];
     }
+    // Album views (Recently Added, album page) look up artwork by the
+    // ALBUM entity, while Now Playing uses the item. Register both.
+    if (ok && albumEntityPID && tokenRow && best) {
+        [self execSQL:[NSString stringWithFormat:
+            @"DELETE FROM best_artwork_token WHERE entity_pid=%lld", albumEntityPID] db:db];
+        [self execSQL:[NSString stringWithFormat:
+            @"DELETE FROM artwork_token WHERE entity_pid=%lld", albumEntityPID] db:db];
+        [self insertCloneInto:@"artwork_token" template:tokenRow overrides:@{
+            @"artwork_token": token, @"entity_pid": @(albumEntityPID),
+            @"entity_type": @1} db:db];
+        [self insertCloneInto:@"best_artwork_token" template:best overrides:@{
+            @"entity_pid": @(albumEntityPID), @"entity_type": @1,
+            @"available_artwork_token": token,
+            @"fetchable_artwork_token": @""} db:db];
+    }
     if (!ok) {
         [self log:@"Artwork: database rows failed; cover skipped."];
         return destPath; // caller withdraws the file on overall failure only
@@ -1385,15 +1401,12 @@ static NSString *WQSHA1Hex(NSData *data) {
     NSString *artworkPath = nil;
     if (ok && [meta[@"artworkData"] isKindOfClass:NSData.class]) {
         // Apple's artwork rows point at the ITEM (entity_type 0), not the album.
-        [self execSQL:[NSString stringWithFormat:
-            @"DELETE FROM best_artwork_token WHERE entity_pid=%lld", albumPID] db:db];
-        [self execSQL:[NSString stringWithFormat:
-            @"DELETE FROM artwork_token WHERE entity_pid=%lld", albumPID] db:db];
         long long targetItemPID = alreadyImported
             ? [existingItem[@"pid"] longLongValue] : newPID;
         artworkPath = [self attachArtwork:meta[@"artworkData"] ext:meta[@"artworkExt"]
                          templateAlbumPID:templatePID
-                           targetAlbumPID:targetItemPID db:db];
+                           targetAlbumPID:targetItemPID
+                            albumEntityPID:albumPID db:db];
     }
     if (ok) ok = [self execSQL:@"COMMIT" db:db];
     else [self execSQL:@"ROLLBACK" db:db];
