@@ -1032,9 +1032,15 @@ static NSString *WQSHA1Hex(NSData *data) {
             }
             NSString *ourName = [cacheFile.lastPathComponent
                 stringByReplacingOccurrencesOfString:templateStem withString:stem];
-            NSString *ourPath = [cacheFile.stringByDeletingLastPathComponent
-                stringByAppendingPathComponent:ourName];
-            wq_grant(ourPath.stringByDeletingLastPathComponent);
+            // Cache folder is also the SHA1 prefix dir, like Originals.
+            NSString *ourDir = [cacheFile.stringByDeletingLastPathComponent
+                .stringByDeletingLastPathComponent
+                stringByAppendingPathComponent:dir];
+            NSString *ourPath = [ourDir stringByAppendingPathComponent:ourName];
+            wq_grant(ourDir.stringByDeletingLastPathComponent);
+            wq_grant(ourDir);
+            NSString *cacheDirError = nil;
+            wq_create_dir(ourDir, &cacheDirError);
             NSString *cacheError = nil;
             if (wq_create_file(ourPath, ourCache, &cacheError))
                 [self log:[NSString stringWithFormat:
