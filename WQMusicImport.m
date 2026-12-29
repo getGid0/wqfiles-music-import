@@ -1072,7 +1072,9 @@ static NSString *WQSHA1Hex(NSData *data) {
         ok = [self insertCloneInto:@"best_artwork_token" template:best overrides:@{
             @"entity_pid": @(targetAlbumPID),
             @"available_artwork_token": token,
-            @"fetchable_artwork_token": token} db:db];
+            // Apple leaves fetchable empty for local artwork; setting it
+            // makes Music try to fetch instead of using the local file.
+            @"fetchable_artwork_token": NSNull.null} db:db];
     }
     if (!ok) {
         [self log:@"Artwork: database rows failed; cover skipped."];
