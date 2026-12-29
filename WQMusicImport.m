@@ -30,6 +30,7 @@ static NSString *WQSHA1Hex(NSData *data) {
 @property (nonatomic, strong) UITextView *logView;
 @property (nonatomic, copy, nullable) NSURL *pickedSong;
 @property (nonatomic, copy, nullable) NSString *stagedSongPath;
+@property (nonatomic, copy) NSArray<NSString *> *stagedSongPaths;
 @property (nonatomic, strong, nullable) NSDictionary *songMetadata;
 @property (nonatomic, copy, nullable) NSURL *lastReportURL;
 @end
@@ -66,7 +67,7 @@ static NSString *WQSHA1Hex(NSData *data) {
 
     [stack addArrangedSubview:[self buttonWithTitle:@"1. Back Up + Inspect Music Library"
                                              action:@selector(inspectLibrary)]];
-    [stack addArrangedSubview:[self buttonWithTitle:@"2. Pick a Song (MP3 / M4A)"
+    [stack addArrangedSubview:[self buttonWithTitle:@"2. Pick Songs (MP3 / M4A)"
                                              action:@selector(pickSong)]];
     [stack addArrangedSubview:[self buttonWithTitle:@"3. Import Picked Song into Apple Music"
                                              action:@selector(confirmImport)]];
@@ -433,7 +434,7 @@ static NSString *WQSHA1Hex(NSData *data) {
     UIDocumentPickerViewController *picker =
         [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types];
     picker.delegate = self;
-    picker.allowsMultipleSelection = NO;
+    picker.allowsMultipleSelection = YES;
     [self presentViewController:picker animated:YES completion:nil];
 }
 
@@ -441,32 +442,47 @@ static NSString *WQSHA1Hex(NSData *data) {
     didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls
 {
     (void)controller;
-    NSURL *url = urls.firstObject;
-    if (!url) return;
-    BOOL scoped = [url startAccessingSecurityScopedResource];
+    if (!urls.count) return;
     NSFileManager *fm = NSFileManager.defaultManager;
     NSURL *stageDir = [[self documentsURL] URLByAppendingPathComponent:@"MusicImportStaged"
                                                             isDirectory:YES];
     [fm createDirectoryAtURL:stageDir withIntermediateDirectories:YES attributes:nil error:nil];
-    NSURL *staged = [stageDir URLByAppendingPathComponent:url.lastPathComponent];
-    [fm removeItemAtURL:staged error:nil];
-    NSError *error = nil;
-    BOOL copied = [fm copyItemAtURL:url toURL:staged error:&error];
-    if (scoped) [url stopAccessingSecurityScopedResource];
-    if (!copied) {
-        [self log:[NSString stringWithFormat:@"ERROR staging song: %@", error.localizedDescription]];
-        return;
+    NSMutableArray<NSString *> *stagedPaths = [NSMutableArray array];
+    for (NSURL *url in urls) {
+        BOOL scoped = [url startAccessingSecurityScopedResource];
+        NSString *name = url.lastPathComponent;
+        NSURL *staged = [stageDir URLByAppendingPathComponent:name];
+        int suffix = 2;
+        while ([fm fileExistsAtPath:staged.path] &&
+               [stagedPaths containsObject:staged.path]) {
+            staged = [stageDir URLByAppendingPathComponent:
+                [NSString stringWithFormat:@"%@-%d.%@",
+                    name.stringByDeletingPathExtension, suffix++,
+                    name.pathExtension]];
+        }
+        [fm removeItemAtURL:staged error:nil];
+        NSError *error = nil;
+        BOOL copied = [fm copyItemAtURL:url toURL:staged error:&error];
+        if (scoped) [url stopAccessingSecurityScopedResource];
+        if (!copied) {
+            [self log:[NSString stringWithFormat:@"ERROR staging %@: %@",
+                name, error.localizedDescription]];
+            continue;
+        }
+        [stagedPaths addObject:staged.path];
+        NSDictionary *meta = [self metadataForSongAtPath:staged.path];
+        [self log:[NSString stringWithFormat:@"Picked: %@ — %@ (%@)",
+            meta[@"title"], meta[@"artist"],
+            [meta[@"artworkData"] isKindOfClass:NSData.class]
+                ? @"artwork found" : @"no artwork"]];
     }
-    self.pickedSong = url;
-    self.stagedSongPath = staged.path;
-    self.songMetadata = [self metadataForSongAtPath:staged.path];
-    [self log:[NSString stringWithFormat:@"Picked: %@", url.lastPathComponent]];
-    [self log:[NSString stringWithFormat:@"Title: %@ | Artist: %@ | Album: %@",
-               self.songMetadata[@"title"], self.songMetadata[@"artist"],
-               self.songMetadata[@"album"]]];
-    [self log:[self.songMetadata[@"artworkData"] isKindOfClass:NSData.class]
-               ? @"Embedded artwork found." : @"No embedded artwork in this file."];
-    [self log:@"Now close the Music app, then tap step 3 to import."];
+    if (!stagedPaths.count) return;
+    self.stagedSongPaths = stagedPaths;
+    self.stagedSongPath = stagedPaths.firstObject;
+    self.songMetadata = [self metadataForSongAtPath:stagedPaths.firstObject];
+    [self log:[NSString stringWithFormat:
+        @"%lu song(s) ready. Now close the Music app, then tap step 3 to import.",
+        (unsigned long)stagedPaths.count]];
 }
 
 - (NSDictionary *)metadataForSongAtPath:(NSString *)path
@@ -1126,7 +1142,7 @@ static NSString *WQSHA1Hex(NSData *data) {
 
 - (void)confirmImport
 {
-    if (!self.stagedSongPath) {
+    if (!self.stagedSongPaths.count && !self.stagedSongPath) {
         [self log:@"Pick a song first (step 2)."];
         return;
     }
@@ -1141,7 +1157,15 @@ static NSString *WQSHA1Hex(NSData *data) {
     [alert addAction:[UIAlertAction actionWithTitle:@"Import"
                                               style:UIAlertActionStyleDefault
                                             handler:^(__unused UIAlertAction *action) {
-        [weakSelf importPickedSong];
+        NSArray<NSString *> *paths = weakSelf.stagedSongPaths.count
+            ? weakSelf.stagedSongPaths : @[weakSelf.stagedSongPath];
+        for (NSString *path in paths) {
+            weakSelf.stagedSongPath = path;
+            weakSelf.songMetadata = [weakSelf metadataForSongAtPath:path];
+            [weakSelf importPickedSong];
+        }
+        [weakSelf log:[NSString stringWithFormat:
+            @"Batch done: %lu song(s).", (unsigned long)paths.count]];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
