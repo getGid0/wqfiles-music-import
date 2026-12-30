@@ -33,6 +33,7 @@ static NSString *WQSHA1Hex(NSData *data) {
 @property (nonatomic, copy) NSArray<NSString *> *stagedSongPaths;
 @property (nonatomic, strong, nullable) NSDictionary *songMetadata;
 @property (nonatomic, copy, nullable) NSURL *lastReportURL;
+@property (nonatomic, assign) BOOL skipInspect;
 @end
 
 @implementation WQMusicImportViewController
@@ -1159,11 +1160,14 @@ static NSString *WQSHA1Hex(NSData *data) {
                                             handler:^(__unused UIAlertAction *action) {
         NSArray<NSString *> *paths = weakSelf.stagedSongPaths.count
             ? weakSelf.stagedSongPaths : @[weakSelf.stagedSongPath];
+        [weakSelf inspectLibrary];
+        weakSelf.skipInspect = YES;
         for (NSString *path in paths) { @autoreleasepool {
             weakSelf.stagedSongPath = path;
             weakSelf.songMetadata = [weakSelf metadataForSongAtPath:path];
             [weakSelf importPickedSong];
         } }
+        weakSelf.skipInspect = NO;
         [weakSelf log:[NSString stringWithFormat:
             @"Batch done: %lu song(s).", (unsigned long)paths.count]];
     }]];
@@ -1182,7 +1186,7 @@ static NSString *WQSHA1Hex(NSData *data) {
         return;
     }
     // Fresh backup in our folder before any write.
-    [self inspectLibrary];
+    if (!self.skipInspect) [self inspectLibrary];
 
     NSDictionary *state = wq_sqlite_source_state(kWQMediaDatabase);
     if (!state) {
