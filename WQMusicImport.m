@@ -34,6 +34,11 @@ static NSString *WQSHA1Hex(NSData *data) {
 @property (nonatomic, strong, nullable) NSDictionary *songMetadata;
 @property (nonatomic, copy, nullable) NSURL *lastReportURL;
 @property (nonatomic, assign) BOOL skipInspect;
+- (NSURL *)documentsURL;
+- (NSString *)logFilePath;
+- (void)showPreviousLog;
+- (void)log:(NSString *)line;
+- (BOOL)importPickedSong;
 @end
 
 @implementation WQMusicImportViewController
@@ -86,6 +91,7 @@ static NSString *WQSHA1Hex(NSData *data) {
     [stack addArrangedSubview:self.logView];
     [self.logView.heightAnchor constraintGreaterThanOrEqualToConstant:240].active = YES;
 
+    [self showPreviousLog];
     [self log:@"Ready."];
     [self log:[NSString stringWithFormat:@"Music folder: %@", kWQMusicDir]];
     [self log:[NSString stringWithFormat:@"Database: %@", kWQMediaDatabase]];
@@ -101,12 +107,67 @@ static NSString *WQSHA1Hex(NSData *data) {
     return button;
 }
 
+- (NSString *)logFilePath
+{
+    return [[self documentsURL].path
+        stringByAppendingPathComponent:@"MusicImportLog.txt"];
+}
+
+// The log is also written to a file as it happens, so if the app crashes
+// or is closed mid-batch, reopening this screen shows exactly where the
+// last batch stopped instead of losing the log with the app.
+- (void)showPreviousLog
+{
+    NSString *path = [self logFilePath];
+    NSString *saved = [NSString stringWithContentsOfFile:path
+        encoding:NSUTF8StringEncoding error:nil];
+    if (!saved.length) return;
+    // Keep the file from growing forever: once it passes ~512 KB, keep
+    // only its second half.
+    if (saved.length > 512 * 1024) {
+        saved = [saved substringFromIndex:saved.length / 2];
+        NSRange firstBreak = [saved rangeOfString:@"\n"];
+        if (firstBreak.location != NSNotFound)
+            saved = [saved substringFromIndex:firstBreak.location + 1];
+        [saved writeToFile:path atomically:YES
+            encoding:NSUTF8StringEncoding error:nil];
+    }
+    NSArray<NSString *> *lines = [saved componentsSeparatedByString:@"\n"];
+    NSUInteger start = lines.count > 31 ? lines.count - 31 : 0;
+    NSArray<NSString *> *tail =
+        [lines subarrayWithRange:NSMakeRange(start, lines.count - start)];
+    self.logView.text = [NSString stringWithFormat:
+        @"--- Previous session (saved log, last lines) ---\n%@\n"
+         "--- New session ---\n",
+        [tail componentsJoinedByString:@"\n"]];
+    NSRange end = NSMakeRange(self.logView.text.length, 0);
+    [self.logView scrollRangeToVisible:end];
+}
+
 - (void)log:(NSString *)line
 {
     NSString *text = self.logView.text ?: @"";
     self.logView.text = [text stringByAppendingFormat:@"%@\n", line];
     NSRange end = NSMakeRange(self.logView.text.length, 0);
     [self.logView scrollRangeToVisible:end];
+    NSString *path = [self logFilePath];
+    NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
+    if (!handle) {
+        [NSFileManager.defaultManager createFileAtPath:path
+            contents:nil attributes:nil];
+        handle = [NSFileHandle fileHandleForWritingAtPath:path];
+    }
+    if (handle) {
+        @try {
+            [handle seekToEndOfFile];
+            [handle writeData:[[line stringByAppendingString:@"\n"]
+                dataUsingEncoding:NSUTF8StringEncoding]];
+            [handle synchronizeFile];
+        } @catch (__unused NSException *exception) {
+            // A failed log write must never crash an import.
+        }
+        [handle closeFile];
+    }
 }
 
 - (NSURL *)documentsURL
@@ -1160,21 +1221,40 @@ static NSString *WQSHA1Hex(NSData *data) {
                                             handler:^(__unused UIAlertAction *action) {
         NSArray<NSString *> *paths = weakSelf.stagedSongPaths.count
             ? weakSelf.stagedSongPaths : @[weakSelf.stagedSongPath];
+        [weakSelf log:[NSString stringWithFormat:
+            @"Batch starting: %lu song(s).", (unsigned long)paths.count]];
         [weakSelf inspectLibrary];
         weakSelf.skipInspect = YES;
-        for (NSString *path in paths) { @autoreleasepool {
+        NSUInteger doneCount = 0;
+        for (NSUInteger i = 0; i < paths.count; i++) { @autoreleasepool {
+            NSString *path = paths[i];
             weakSelf.stagedSongPath = path;
             weakSelf.songMetadata = [weakSelf metadataForSongAtPath:path];
-            [weakSelf importPickedSong];
+            // Written to the saved log before the song starts, so a crash
+            // leaves this line as the exact resume point.
+            [weakSelf log:[NSString stringWithFormat:
+                @"Importing %lu/%lu: %@", (unsigned long)(i + 1),
+                (unsigned long)paths.count, path.lastPathComponent]];
+            if ([weakSelf importPickedSong]) {
+                doneCount++;
+                [weakSelf log:[NSString stringWithFormat:
+                    @"Done %lu/%lu: %@", (unsigned long)(i + 1),
+                    (unsigned long)paths.count, path.lastPathComponent]];
+            } else {
+                [weakSelf log:[NSString stringWithFormat:
+                    @"Failed %lu/%lu: %@", (unsigned long)(i + 1),
+                    (unsigned long)paths.count, path.lastPathComponent]];
+            }
         } }
         weakSelf.skipInspect = NO;
         [weakSelf log:[NSString stringWithFormat:
-            @"Batch done: %lu song(s).", (unsigned long)paths.count]];
+            @"Batch done: %lu of %lu song(s) imported.",
+            (unsigned long)doneCount, (unsigned long)paths.count]];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (void)importPickedSong
+- (BOOL)importPickedSong
 {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSDictionary *meta = self.songMetadata ?: @{};
@@ -1183,7 +1263,7 @@ static NSString *WQSHA1Hex(NSData *data) {
     wq_grant(kWQMusicDir);
     if (![fm fileExistsAtPath:kWQMediaDatabase]) {
         [self log:@"ERROR: database not visible. Browse Media/iTunes_Control/iTunes first, then retry."];
-        return;
+        return NO;
     }
     // Fresh backup in our folder before any write.
     if (!self.skipInspect) [self inspectLibrary];
@@ -1191,7 +1271,7 @@ static NSString *WQSHA1Hex(NSData *data) {
     NSDictionary *state = wq_sqlite_source_state(kWQMediaDatabase);
     if (!state) {
         [self log:@"ERROR: could not read database state. Is the Music app closed?"];
-        return;
+        return NO;
     }
     NSString *tempDir = [NSTemporaryDirectory() stringByAppendingPathComponent:
         [@"wq-music-import-" stringByAppendingString:NSUUID.UUID.UUIDString]];
@@ -1200,7 +1280,7 @@ static NSString *WQSHA1Hex(NSData *data) {
     if (![self copyFileStreaming:kWQMediaDatabase to:copyPath]) {
         [self log:@"ERROR: could not copy the database."];
         [fm removeItemAtPath:tempDir error:nil];
-        return;
+        return NO;
     }
     NSString *walPath = [kWQMediaDatabase stringByAppendingString:@"-wal"];
     struct stat st;
@@ -1208,14 +1288,14 @@ static NSString *WQSHA1Hex(NSData *data) {
         if (![self copyFileStreaming:walPath to:[copyPath stringByAppendingString:@"-wal"]]) {
             [self log:@"ERROR: could not copy the database -wal file."];
             [fm removeItemAtPath:tempDir error:nil];
-            return;
+            return NO;
         }
     }
     NSDictionary *stateAfter = wq_sqlite_source_state(kWQMediaDatabase);
     if (![state isEqualToDictionary:stateAfter]) {
         [self log:@"ERROR: database changed while copying (Music app still open?). Close it and retry."];
         [fm removeItemAtPath:tempDir error:nil];
-        return;
+        return NO;
     }
 
     sqlite3 *db = NULL;
@@ -1224,7 +1304,7 @@ static NSString *WQSHA1Hex(NSData *data) {
         [self log:@"ERROR: could not open the database copy."];
         if (db) sqlite3_close(db);
         [fm removeItemAtPath:tempDir error:nil];
-        return;
+        return NO;
     }
 
     NSDictionary *template = [self firstRowForSQL:
@@ -1238,7 +1318,7 @@ static NSString *WQSHA1Hex(NSData *data) {
         [self log:@"ERROR: no template song found. Sync one song with iTunes first, then retry."];
         sqlite3_close(db);
         [fm removeItemAtPath:tempDir error:nil];
-        return;
+        return NO;
     }
     long long templatePID = [template[@"pid"] longLongValue];
     long long baseID = [template[@"base_id"] longLongValue];
@@ -1273,7 +1353,7 @@ static NSString *WQSHA1Hex(NSData *data) {
         [self log:@"ERROR: could not find a free scrambled filename."];
         sqlite3_close(db);
         [fm removeItemAtPath:tempDir error:nil];
-        return;
+        return NO;
     }
 
     long long newPID = [self randomPID];
@@ -1468,7 +1548,7 @@ static NSString *WQSHA1Hex(NSData *data) {
         [self log:@"Import aborted; library unchanged."];
         sqlite3_close(db);
         [fm removeItemAtPath:tempDir error:nil];
-        return;
+        return NO;
     }
     NSDictionary *integrity = [self firstRowForSQL:@"PRAGMA integrity_check" db:db];
     NSString *integrityResult = integrity.allValues.firstObject;
@@ -1476,7 +1556,7 @@ static NSString *WQSHA1Hex(NSData *data) {
         [self log:[NSString stringWithFormat:@"ERROR: integrity check: %@", integrityResult]];
         sqlite3_close(db);
         [fm removeItemAtPath:tempDir error:nil];
-        return;
+        return NO;
     }
 
     // Copy the song file in first; withdraw it if the database save fails.
@@ -1487,7 +1567,7 @@ static NSString *WQSHA1Hex(NSData *data) {
                    createError ?: @"unknown"]];
         sqlite3_close(db);
         [fm removeItemAtPath:tempDir error:nil];
-        return;
+        return NO;
     }
     NSDictionary *identity = alreadyImported ? nil : wq_item_identity(destPath);
     NSDictionary *artworkIdentity = artworkPath ? wq_item_identity(artworkPath) : nil;
@@ -1503,7 +1583,7 @@ static NSString *WQSHA1Hex(NSData *data) {
         [self log:[NSString stringWithFormat:@"ERROR saving library database: %@",
                    saveError ?: @"unknown"]];
         [self log:@"Song file withdrawn; library unchanged. Close Music app and retry."];
-        return;
+        return NO;
     }
     [self log:alreadyImported
         ? [NSString stringWithFormat:@"Artwork updated: %@ — %@",
@@ -1512,6 +1592,7 @@ static NSString *WQSHA1Hex(NSData *data) {
            meta[@"title"], meta[@"artist"], fileName]];
     [self log:@"Open Apple Music and check Library / Recently Added. "
                "If anything looks wrong, use Restore Latest Library Backup."];
+    return YES;
 }
 
 #pragma mark - Restore
