@@ -81,6 +81,8 @@ static NSString *WQSHA1Hex(NSData *data) {
                                              action:@selector(shareReport)]];
     [stack addArrangedSubview:[self buttonWithTitle:@"Restore Latest Library Backup"
                                              action:@selector(confirmRestore)]];
+    [stack addArrangedSubview:[self buttonWithTitle:@"Delete All Imported Songs"
+                                             action:@selector(confirmDeleteAllImported)]];
 
     self.logView = [[UITextView alloc] init];
     self.logView.editable = NO;
@@ -1174,30 +1176,6 @@ static NSString *WQSHA1Hex(NSData *data) {
         [self log:@"Artwork: database rows failed; cover skipped."];
         return destPath; // caller withdraws the file on overall failure only
     }
-    // Diagnostic: dump artwork registration + library counters so we can
-    // see what Apple allocated for the template vs what we allocated.
-    for (NSString *q in @[
-        @"SELECT entity_type, artwork_type, available_artwork_token, fetchable_artwork_token, fetchable_artwork_source_type, artwork_variant_type FROM best_artwork_token",
-        @"SELECT entity_type, artwork_type, artwork_token, artwork_source_type, artwork_variant_type FROM artwork_token",
-        @"SELECT artwork_token, artwork_source_type, relative_path, artwork_type, artwork_variant_type, length(interest_data) FROM artwork",
-        @"SELECT * FROM library_property",
-        @"SELECT revision, entity_pid, deleted, class, revision_type FROM entity_revision ORDER BY revision DESC LIMIT 15",
-    ]) {
-        sqlite3_stmt *st = NULL;
-        if (sqlite3_prepare_v2(db, q.UTF8String, -1, &st, NULL) == SQLITE_OK) {
-            int cols = sqlite3_column_count(st);
-            while (sqlite3_step(st) == SQLITE_ROW) {
-                NSMutableArray *vals = [NSMutableArray array];
-                for (int i = 0; i < cols; i++) {
-                    const unsigned char *t = sqlite3_column_text(st, i);
-                    [vals addObject:t ? @( (const char *)t) : @"NULL"];
-                }
-                [self log:[NSString stringWithFormat:@"Diag: %@",
-                    [vals componentsJoinedByString:@" | "]]];
-            }
-        }
-        if (st) sqlite3_finalize(st);
-    }
     [self log:@"Artwork attached."];
     return destPath;
 }
@@ -1593,6 +1571,206 @@ static NSString *WQSHA1Hex(NSData *data) {
     [self log:@"Open Apple Music and check Library / Recently Added. "
                "If anything looks wrong, use Restore Latest Library Backup."];
     return YES;
+}
+
+
+#pragma mark - Delete all imported
+
+- (void)confirmDeleteAllImported
+{
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:@"Delete ALL imported songs?"
+        message:@"This removes every song in Apple Music except the template "
+                 "song, including their files. Close the Music app first. A "
+                 "library backup is saved before anything changes, and Restore "
+                 "Latest Library Backup can undo the library part."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
+                                              style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:@"Delete All"
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(__unused UIAlertAction *action) {
+        UIAlertController *sure = [UIAlertController
+            alertControllerWithTitle:@"Are you absolutely sure?"
+            message:@"Every imported song will be deleted from Apple Music. "
+                     "Only the template song stays. This cannot be undone "
+                     "except by restoring the library backup."
+            preferredStyle:UIAlertControllerStyleAlert];
+        [sure addAction:[UIAlertAction actionWithTitle:@"Cancel"
+                                                  style:UIAlertActionStyleCancel handler:nil]];
+        [sure addAction:[UIAlertAction actionWithTitle:@"Yes, Delete Everything"
+                                                  style:UIAlertActionStyleDestructive
+                                                handler:^(__unused UIAlertAction *a2) {
+            [weakSelf deleteAllImportedSongs];
+        }]];
+        [weakSelf presentViewController:sure animated:YES completion:nil];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)deleteAllImportedSongs
+{
+    NSFileManager *fm = NSFileManager.defaultManager;
+    wq_grant(@"/private/var/mobile/Media");
+    wq_grant(@"/private/var/mobile/Media/iTunes_Control/iTunes");
+    wq_grant(kWQMusicDir);
+    if (![fm fileExistsAtPath:kWQMediaDatabase]) {
+        [self log:@"ERROR: database not visible. Browse Media/iTunes_Control/iTunes first, then retry."];
+        return;
+    }
+    // Fresh backup in our folder before any write.
+    [self inspectLibrary];
+
+    NSDictionary *state = wq_sqlite_source_state(kWQMediaDatabase);
+    if (!state) {
+        [self log:@"ERROR: could not read database state. Is the Music app closed?"];
+        return;
+    }
+    NSString *tempDir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [@"wq-music-delete-" stringByAppendingString:NSUUID.UUID.UUIDString]];
+    [fm createDirectoryAtPath:tempDir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *copyPath = [tempDir stringByAppendingPathComponent:@"MediaLibrary.sqlitedb"];
+    if (![self copyFileStreaming:kWQMediaDatabase to:copyPath]) {
+        [self log:@"ERROR: could not copy the database."];
+        [fm removeItemAtPath:tempDir error:nil];
+        return;
+    }
+    NSString *walPath = [kWQMediaDatabase stringByAppendingString:@"-wal"];
+    struct stat st;
+    if (wq_stat(walPath, &st) && S_ISREG(st.st_mode) && st.st_size > 0) {
+        if (![self copyFileStreaming:walPath to:[copyPath stringByAppendingString:@"-wal"]]) {
+            [self log:@"ERROR: could not copy the database -wal file."];
+            [fm removeItemAtPath:tempDir error:nil];
+            return;
+        }
+    }
+    NSDictionary *stateAfter = wq_sqlite_source_state(kWQMediaDatabase);
+    if (![state isEqualToDictionary:stateAfter]) {
+        [self log:@"ERROR: database changed while copying (Music app still open?). Close it and retry."];
+        [fm removeItemAtPath:tempDir error:nil];
+        return;
+    }
+
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(copyPath.fileSystemRepresentation, &db,
+                        SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, NULL) != SQLITE_OK) {
+        [self log:@"ERROR: could not open the database copy."];
+        if (db) sqlite3_close(db);
+        [fm removeItemAtPath:tempDir error:nil];
+        return;
+    }
+
+    // Same template selection as import: oldest local song with a location.
+    // It is the one song that must survive, since imports clone its rows.
+    NSDictionary *template = [self firstRowForSQL:
+        @"SELECT i.item_pid AS pid FROM item i "
+         "JOIN item_extra e ON e.item_pid=i.item_pid "
+         "WHERE i.media_type=8 AND e.media_kind=1 AND length(e.location) > 0 "
+         "ORDER BY i.date_added ASC LIMIT 1" db:db];
+    if (!template) {
+        [self log:@"ERROR: no template song found. Nothing deleted."];
+        sqlite3_close(db);
+        [fm removeItemAtPath:tempDir error:nil];
+        return;
+    }
+    long long templatePID = [template[@"pid"] longLongValue];
+
+    NSString *othersSQL = [NSString stringWithFormat:
+        @"SELECT i.item_pid AS pid, e.location AS location, b.path AS base_path "
+         "FROM item i "
+         "LEFT JOIN item_extra e ON e.item_pid=i.item_pid "
+         "LEFT JOIN base_location b ON b.base_location_id=i.base_location_id "
+         "WHERE i.item_pid != %lld", templatePID];
+    NSArray<NSDictionary *> *others = [self rowsForSQL:othersSQL.UTF8String db:db];
+    if (!others.count) {
+        [self log:@"Nothing to delete: only the template song is in the library."];
+        sqlite3_close(db);
+        [fm removeItemAtPath:tempDir error:nil];
+        return;
+    }
+    NSMutableArray<NSString *> *pidList = [NSMutableArray array];
+    NSMutableArray<NSString *> *filePaths = [NSMutableArray array];
+    for (NSDictionary *row in others) {
+        [pidList addObject:[NSString stringWithFormat:@"%lld",
+            [row[@"pid"] longLongValue]]];
+        id location = row[@"location"];
+        id basePath = row[@"base_path"];
+        if ([location isKindOfClass:NSString.class] && [location length] &&
+            [basePath isKindOfClass:NSString.class] && [basePath length]) {
+            NSString *dir = [@"/private/var/mobile/Media"
+                stringByAppendingPathComponent:basePath];
+            [filePaths addObject:[dir stringByAppendingPathComponent:location]];
+        }
+    }
+    NSString *inList = [pidList componentsJoinedByString:@","];
+
+    BOOL ok = [self execSQL:@"BEGIN IMMEDIATE" db:db];
+    NSArray<NSString *> *itemTables = @[
+        @"container_item", @"lyrics", @"chapter", @"item_video",
+        @"item_search", @"item_store", @"item_stats", @"item_playback",
+        @"item_extra", @"item",
+    ];
+    for (NSString *table in itemTables) {
+        if (!ok) break;
+        ok = [self execSQL:[NSString stringWithFormat:
+            @"DELETE FROM \"%@\" WHERE item_pid IN (%@)", table, inList] db:db];
+    }
+    for (NSString *table in @[@"artwork_token", @"best_artwork_token"]) {
+        if (!ok) break;
+        ok = [self execSQL:[NSString stringWithFormat:
+            @"DELETE FROM \"%@\" WHERE entity_pid IN (%@)", table, inList] db:db];
+    }
+    if (ok) ok = [self execSQL:@"COMMIT" db:db];
+    else [self execSQL:@"ROLLBACK" db:db];
+    if (!ok) {
+        [self log:@"Delete aborted; library unchanged."];
+        sqlite3_close(db);
+        [fm removeItemAtPath:tempDir error:nil];
+        return;
+    }
+    NSDictionary *integrity = [self firstRowForSQL:@"PRAGMA integrity_check" db:db];
+    NSString *integrityResult = integrity.allValues.firstObject;
+    if (![integrityResult isEqualToString:@"ok"]) {
+        [self log:[NSString stringWithFormat:@"ERROR: integrity check: %@", integrityResult]];
+        [self log:@"Delete aborted; library unchanged."];
+        sqlite3_close(db);
+        [fm removeItemAtPath:tempDir error:nil];
+        return;
+    }
+
+    NSString *saveError = nil;
+    NSDictionary *newState = nil;
+    NSString *backupUnit = nil;
+    BOOL saved = wq_sqlite_save(db, kWQMediaDatabase, state, &newState, &backupUnit, &saveError);
+    sqlite3_close(db);
+    [fm removeItemAtPath:tempDir error:nil];
+    if (!saved) {
+        [self log:[NSString stringWithFormat:@"ERROR saving library database: %@",
+                   saveError ?: @"unknown"]];
+        [self log:@"Delete aborted; library unchanged. Close Music app and retry."];
+        return;
+    }
+
+    // Database is saved; now remove the song files themselves.
+    NSUInteger filesDeleted = 0;
+    NSUInteger filesFailed = 0;
+    for (NSString *path in filePaths) { @autoreleasepool {
+        wq_grant(path.stringByDeletingLastPathComponent);
+        NSString *deleteError = nil;
+        if (wq_delete(path, &deleteError)) filesDeleted++;
+        else {
+            filesFailed++;
+            [self log:[NSString stringWithFormat:@"Could not delete file %@: %@",
+                path.lastPathComponent, deleteError ?: @"unknown"]];
+        }
+    } }
+    [self log:[NSString stringWithFormat:
+        @"Deleted %lu song(s) from Apple Music (%lu file(s) removed%@). "
+         "Template song kept. Reopen Apple Music to check.",
+        (unsigned long)others.count, (unsigned long)filesDeleted,
+        filesFailed ? [NSString stringWithFormat:@", %lu file(s) could not be removed",
+            (unsigned long)filesFailed] : @""]];
 }
 
 #pragma mark - Restore
