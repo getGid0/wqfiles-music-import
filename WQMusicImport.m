@@ -448,7 +448,7 @@ static NSString *WQSHA1Hex(NSData *data) {
                                                             isDirectory:YES];
     [fm createDirectoryAtURL:stageDir withIntermediateDirectories:YES attributes:nil error:nil];
     NSMutableArray<NSString *> *stagedPaths = [NSMutableArray array];
-    for (NSURL *url in urls) {
+    for (NSURL *url in urls) { @autoreleasepool {
         BOOL scoped = [url startAccessingSecurityScopedResource];
         NSString *name = url.lastPathComponent;
         NSURL *staged = [stageDir URLByAppendingPathComponent:name];
@@ -475,7 +475,7 @@ static NSString *WQSHA1Hex(NSData *data) {
             meta[@"title"], meta[@"artist"],
             [meta[@"artworkData"] isKindOfClass:NSData.class]
                 ? @"artwork found" : @"no artwork"]];
-    }
+    } }
     if (!stagedPaths.count) return;
     self.stagedSongPaths = stagedPaths;
     self.stagedSongPath = stagedPaths.firstObject;
@@ -1159,11 +1159,11 @@ static NSString *WQSHA1Hex(NSData *data) {
                                             handler:^(__unused UIAlertAction *action) {
         NSArray<NSString *> *paths = weakSelf.stagedSongPaths.count
             ? weakSelf.stagedSongPaths : @[weakSelf.stagedSongPath];
-        for (NSString *path in paths) {
+        for (NSString *path in paths) { @autoreleasepool {
             weakSelf.stagedSongPath = path;
             weakSelf.songMetadata = [weakSelf metadataForSongAtPath:path];
             [weakSelf importPickedSong];
-        }
+        } }
         [weakSelf log:[NSString stringWithFormat:
             @"Batch done: %lu song(s).", (unsigned long)paths.count]];
     }]];
