@@ -1619,8 +1619,7 @@ static NSString *WQSHA1Hex(NSData *data) {
         [self log:@"ERROR: database not visible. Browse Media/iTunes_Control/iTunes first, then retry."];
         return;
     }
-    // Fresh backup in our folder before any write.
-    [self inspectLibrary];
+    // No backup before delete, per user request.
 
     NSDictionary *state = wq_sqlite_source_state(kWQMediaDatabase);
     if (!state) {
