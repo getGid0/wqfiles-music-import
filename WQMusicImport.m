@@ -11,6 +11,9 @@
 #import <stdlib.h>
 #import <limits.h>
 #import <CommonCrypto/CommonDigest.h>
+#import <sys/stat.h>
+
+@class WQStorageInspectorViewController;
 
 static NSString *const kWQMusicDir = @"/private/var/mobile/Media/iTunes_Control/Music";
 static NSString *const kWQMediaDatabase =
@@ -83,6 +86,8 @@ static NSString *WQSHA1Hex(NSData *data) {
                                              action:@selector(confirmRestore)]];
     [stack addArrangedSubview:[self buttonWithTitle:@"Delete All Imported Songs"
                                              action:@selector(confirmDeleteAllImported)]];
+    [stack addArrangedSubview:[self buttonWithTitle:@"Storage Inspector"
+                                             action:@selector(openStorageInspector)]];
 
     self.logView = [[UITextView alloc] init];
     self.logView.editable = NO;
@@ -1581,9 +1586,9 @@ static NSString *WQSHA1Hex(NSData *data) {
     UIAlertController *alert = [UIAlertController
         alertControllerWithTitle:@"Delete ALL imported songs?"
         message:@"This removes every song in Apple Music except the template "
-                 "song, including their files. Close the Music app first. A "
-                 "library backup is saved before anything changes, and Restore "
-                 "Latest Library Backup can undo the library part."
+                 "song, including their files. Close the Music app first. No "
+                 "backup is saved before deleting, so this is permanent and "
+                 "cannot be undone."
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Cancel"
                                               style:UIAlertActionStyleCancel handler:nil]];
@@ -1594,8 +1599,9 @@ static NSString *WQSHA1Hex(NSData *data) {
         UIAlertController *sure = [UIAlertController
             alertControllerWithTitle:@"Are you absolutely sure?"
             message:@"Every imported song will be deleted from Apple Music. "
-                     "Only the template song stays. This cannot be undone "
-                     "except by restoring the library backup."
+                     "Only the template song stays — do not delete that one "
+                     "in Apple Music afterwards, the importer needs it. "
+                     "No backup is saved, so this cannot be undone."
             preferredStyle:UIAlertControllerStyleAlert];
         [sure addAction:[UIAlertAction actionWithTitle:@"Cancel"
                                                   style:UIAlertActionStyleCancel handler:nil]];
@@ -1663,7 +1669,7 @@ static NSString *WQSHA1Hex(NSData *data) {
     // Same template selection as import: oldest local song with a location.
     // It is the one song that must survive, since imports clone its rows.
     NSDictionary *template = [self firstRowForSQL:
-        @"SELECT i.item_pid AS pid FROM item i "
+        @"SELECT i.item_pid AS pid, i.title AS title FROM item i "
          "JOIN item_extra e ON e.item_pid=i.item_pid "
          "WHERE i.media_type=8 AND e.media_kind=1 AND length(e.location) > 0 "
          "ORDER BY i.date_added ASC LIMIT 1" db:db];
@@ -1674,6 +1680,12 @@ static NSString *WQSHA1Hex(NSData *data) {
         return;
     }
     long long templatePID = [template[@"pid"] longLongValue];
+    id templateTitle = template[@"title"];
+    [self log:[NSString stringWithFormat:
+        @"Keeping template song: %@ — do not delete it in Apple Music, "
+         "the importer needs it.",
+        [templateTitle isKindOfClass:NSString.class] && [templateTitle length]
+            ? templateTitle : @"(untitled)"]];
 
     NSString *othersSQL = [NSString stringWithFormat:
         @"SELECT i.item_pid AS pid, e.location AS location, b.path AS base_path "
@@ -1719,6 +1731,17 @@ static NSString *WQSHA1Hex(NSData *data) {
         if (!ok) break;
         ok = [self execSQL:[NSString stringWithFormat:
             @"DELETE FROM \"%@\" WHERE entity_pid IN (%@)", table, inList] db:db];
+    }
+    if (ok) {
+        // The template must survive the delete; if it somehow did not,
+        // roll everything back instead of saving a template-less library.
+        NSDictionary *survivor = [self firstRowForSQL:[NSString stringWithFormat:
+            @"SELECT COUNT(*) AS n FROM item WHERE item_pid=%lld", templatePID]
+            db:db];
+        if ([survivor[@"n"] longLongValue] != 1) {
+            [self log:@"ERROR: template song would not survive. Delete aborted."];
+            ok = NO;
+        }
     }
     if (ok) ok = [self execSQL:@"COMMIT" db:db];
     else [self execSQL:@"ROLLBACK" db:db];
@@ -1820,6 +1843,13 @@ static NSString *WQSHA1Hex(NSData *data) {
     }
 }
 
+- (void)openStorageInspector
+{
+    WQStorageInspectorViewController *vc =
+        [[WQStorageInspectorViewController alloc] initWithStyle:UITableViewStylePlain];
+    [self.navigationController pushViewController:vc animated:YES];
+}
+
 #pragma mark - Share
 
 - (void)shareReport
@@ -1833,6 +1863,256 @@ static NSString *WQSHA1Hex(NSData *data) {
                                           applicationActivities:nil];
     share.popoverPresentationController.sourceView = self.view;
     [self presentViewController:share animated:YES completion:nil];
+}
+
+@end
+
+#pragma mark - Storage Inspector
+
+@interface WQStorageInspectorViewController : UITableViewController <UISearchResultsUpdating>
+@property (nonatomic, strong) NSMutableArray<NSDictionary *> *entries;
+@property (nonatomic, strong) NSArray<NSDictionary *> *filtered;
+@property (nonatomic, strong) UILabel *totalLabel;
+@property (nonatomic, assign) BOOL cancelled;
+@end
+
+@implementation WQStorageInspectorViewController
+
+- (void)viewDidLoad
+{
+    [super viewDidLoad];
+    self.title = @"Storage Inspector";
+    self.entries = [NSMutableArray array];
+    self.filtered = @[];
+    [self.tableView registerClass:UITableViewCell.class
+           forCellReuseIdentifier:@"app"];
+
+    self.totalLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 0, 320, 44)];
+    self.totalLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    self.totalLabel.text = @"Scanning…";
+    self.tableView.tableHeaderView = self.totalLabel;
+
+    UISearchController *search =
+        [[UISearchController alloc] initWithSearchResultsController:nil];
+    search.searchResultsUpdater = self;
+    search.obscuresBackgroundDuringPresentation = NO;
+    search.searchBar.placeholder = @"Search apps";
+    self.navigationItem.searchController = search;
+    self.definesPresentationContext = YES;
+
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        [weakSelf scan];
+    });
+}
+
+- (void)viewWillDisappear:(BOOL)animated
+{
+    [super viewWillDisappear:animated];
+    if (self.isMovingFromParentViewController) self.cancelled = YES;
+}
+
+- (NSDictionary *)plistAtPath:(NSString *)path
+{
+    NSData *data = wq_read(path, 4 * 1024 * 1024, nil);
+    if (!data) data = [NSData dataWithContentsOfFile:path];
+    if (!data) return nil;
+    id plist = [NSPropertyListSerialization propertyListWithData:data
+        options:0 format:nil error:nil];
+    return [plist isKindOfClass:NSDictionary.class] ? plist : nil;
+}
+
+- (unsigned long long)sizeOfPath:(NSString *)path
+{
+    unsigned long long total = 0;
+    NSMutableArray<NSString *> *stack = [NSMutableArray arrayWithObject:path];
+    while (stack.count && !self.cancelled) {
+        NSString *dir = stack.lastObject;
+        [stack removeLastObject];
+        for (NSString *name in wq_list(dir, nil) ?: @[]) {
+            NSString *child = [dir stringByAppendingPathComponent:name];
+            struct stat st;
+            if (!wq_stat(child, &st)) continue;
+            if (S_ISDIR(st.st_mode)) [stack addObject:child];
+            else total += (unsigned long long)st.st_size;
+        }
+    }
+    return total;
+}
+
+- (void)scan
+{
+    NSString *dataRoot = @"/private/var/mobile/Containers/Data/Application";
+    NSString *bundleRoot = @"/private/var/mobile/Containers/Bundle/Application";
+    wq_grant(@"/private/var/mobile/Containers");
+    wq_grant(dataRoot);
+    wq_grant(bundleRoot);
+
+    NSMutableDictionary<NSString *, NSMutableDictionary *> *byBundle =
+        [NSMutableDictionary dictionary];
+    NSUInteger done = 0;
+    NSUInteger totalCount = 0;
+
+    // App bundles first: names + bundle ids + .app size.
+    NSArray<NSString *> *bundleDirs = wq_list(bundleRoot, nil) ?: @[];
+    NSArray<NSString *> *dataDirs = wq_list(dataRoot, nil) ?: @[];
+    totalCount = bundleDirs.count + dataDirs.count;
+
+    for (NSString *dir in bundleDirs) { @autoreleasepool {
+        if (self.cancelled) return;
+        NSString *container = [bundleRoot stringByAppendingPathComponent:dir];
+        wq_grant(container);
+        NSString *appPath = nil;
+        for (NSString *name in wq_list(container, nil) ?: @[]) {
+            if ([name.pathExtension isEqualToString:@"app"]) {
+                appPath = [container stringByAppendingPathComponent:name];
+                break;
+            }
+        }
+        if (!appPath) continue;
+        NSDictionary *info = [self plistAtPath:
+            [appPath stringByAppendingPathComponent:@"Info.plist"]];
+        NSString *bundleID = info[@"CFBundleIdentifier"] ?: dir;
+        NSString *name = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"]
+            ?: appPath.lastPathComponent.stringByDeletingPathExtension;
+        unsigned long long size = [self sizeOfPath:container];
+        byBundle[bundleID] = [@{
+            @"name": name, @"bundle": bundleID, @"bundlePath": container,
+            @"appSize": @(size), @"size": @(size),
+            @"docs": @0, @"lib": @0, @"tmp": @0,
+        } mutableCopy];
+        if (++done % 20 == 0) [self publish:byBundle done:done total:totalCount];
+    } }
+
+    // Data containers: Documents/Library/tmp + total, merged by bundle id.
+    for (NSString *dir in dataDirs) { @autoreleasepool {
+        if (self.cancelled) return;
+        NSString *container = [dataRoot stringByAppendingPathComponent:dir];
+        wq_grant(container);
+        NSDictionary *meta = [self plistAtPath:[container
+            stringByAppendingPathComponent:
+                @".com.apple.mobile_container_manager.metadata.plist"]];
+        NSString *bundleID = meta[@"MCMMetadataIdentifier"] ?: dir;
+        unsigned long long docs = [self sizeOfPath:
+            [container stringByAppendingPathComponent:@"Documents"]];
+        unsigned long long lib = [self sizeOfPath:
+            [container stringByAppendingPathComponent:@"Library"]];
+        unsigned long long tmp = [self sizeOfPath:
+            [container stringByAppendingPathComponent:@"tmp"]];
+        unsigned long long dataSize = [self sizeOfPath:container];
+        NSMutableDictionary *entry = byBundle[bundleID];
+        if (!entry) {
+            entry = [@{@"name": bundleID, @"bundle": bundleID,
+                       @"appSize": @0, @"size": @0} mutableCopy];
+            byBundle[bundleID] = entry;
+        }
+        entry[@"dataPath"] = container;
+        entry[@"docs"] = @(docs);
+        entry[@"lib"] = @(lib);
+        entry[@"tmp"] = @(tmp);
+        entry[@"size"] = @([entry[@"appSize"] unsignedLongLongValue] + dataSize);
+        if (++done % 20 == 0) [self publish:byBundle done:done total:totalCount];
+    } }
+
+    [self publish:byBundle done:done total:totalCount];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self.cancelled) self.title = @"Storage Inspector";
+    });
+}
+
+- (void)publish:(NSDictionary<NSString *, NSMutableDictionary *> *)byBundle
+           done:(NSUInteger)done total:(NSUInteger)total
+{
+    NSArray<NSDictionary *> *snapshot = [byBundle.allValues
+        sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            unsigned long long sa = [a[@"size"] unsignedLongLongValue];
+            unsigned long long sb = [b[@"size"] unsignedLongLongValue];
+            return sa < sb ? NSOrderedDescending
+                 : sa > sb ? NSOrderedAscending : NSOrderedSame;
+        }];
+    // Deep-copy dicts: background keeps mutating the originals.
+    NSMutableArray *copies = [NSMutableArray array];
+    unsigned long long grand = 0;
+    for (NSDictionary *e in snapshot) {
+        [copies addObject:[e copy]];
+        grand += [e[@"size"] unsignedLongLongValue];
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.cancelled) return;
+        self.entries = copies;
+        [self applyFilter];
+        self.totalLabel.text = [NSString stringWithFormat:@"%@ apps · %@ total",
+            @(copies.count),
+            [NSByteCountFormatter stringFromByteCount:(long long)grand
+                                           countStyle:NSByteCountFormatterCountStyleFile]];
+        if (done < total)
+            self.title = [NSString stringWithFormat:@"Scanning %lu/%lu…",
+                (unsigned long)done, (unsigned long)total];
+        [self.tableView reloadData];
+    });
+}
+
+- (void)applyFilter
+{
+    NSString *q = self.navigationItem.searchController.searchBar.text;
+    if (!q.length) { self.filtered = self.entries; return; }
+    self.filtered = [self.entries filteredArrayUsingPredicate:
+        [NSPredicate predicateWithBlock:^BOOL(NSDictionary *e, NSDictionary *b) {
+            return [e[@"name"] localizedCaseInsensitiveContainsString:q] ||
+                   [e[@"bundle"] localizedCaseInsensitiveContainsString:q];
+        }]];
+}
+
+- (void)updateSearchResultsForSearchController:(UISearchController *)controller
+{
+    [self applyFilter];
+    [self.tableView reloadData];
+}
+
+- (NSInteger)tableView:(UITableView *)tableView
+ numberOfRowsInSection:(NSInteger)section
+{
+    return (NSInteger)self.filtered.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView
+         cellForRowAtIndexPath:(NSIndexPath *)indexPath
+{
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"app"
+                                                            forIndexPath:indexPath];
+    NSDictionary *e = self.filtered[(NSUInteger)indexPath.row];
+    UIListContentConfiguration *content = cell.defaultContentConfiguration;
+    content.text = e[@"name"];
+    content.secondaryText = [NSString stringWithFormat:@"%@ · %@",
+        [NSByteCountFormatter stringFromByteCount:
+            (long long)[e[@"size"] unsignedLongLongValue]
+            countStyle:NSByteCountFormatterCountStyleFile],
+        e[@"bundle"]];
+    cell.contentConfiguration = content;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView
+    didSelectRowAtIndexPath:(NSIndexPath *)indexPath
+{
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSDictionary *e = self.filtered[(NSUInteger)indexPath.row];
+    NSString *(^fmt)(NSString *) = ^NSString *(NSString *key) {
+        return [NSByteCountFormatter stringFromByteCount:
+            (long long)[e[key] unsignedLongLongValue]
+            countStyle:NSByteCountFormatterCountStyleFile];
+    };
+    NSString *message = [NSString stringWithFormat:
+        @"Bundle ID: %@\nTotal: %@\nApp: %@\nDocuments: %@\nLibrary: %@\ntmp: %@\n\nData: %@\nBundle: %@",
+        e[@"bundle"], fmt(@"size"), fmt(@"appSize"), fmt(@"docs"),
+        fmt(@"lib"), fmt(@"tmp"),
+        e[@"dataPath"] ?: @"—", e[@"bundlePath"] ?: @"—"];
+    UIAlertController *alert = [UIAlertController
+        alertControllerWithTitle:e[@"name"] message:message
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK"
+        style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 @end
