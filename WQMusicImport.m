@@ -1914,7 +1914,7 @@ static NSString *WQSHA1Hex(NSData *data) {
 
 - (NSDictionary *)plistAtPath:(NSString *)path
 {
-    NSData *data = wq_read(path, 4 * 1024 * 1024, nil);
+    NSData *data = wq_read(path, 4 * 1024 * 1024, NULL);
     if (!data) data = [NSData dataWithContentsOfFile:path];
     if (!data) return nil;
     id plist = [NSPropertyListSerialization propertyListWithData:data
@@ -1929,7 +1929,7 @@ static NSString *WQSHA1Hex(NSData *data) {
     while (stack.count && !self.cancelled) {
         NSString *dir = stack.lastObject;
         [stack removeLastObject];
-        for (NSString *name in wq_list(dir, nil) ?: @[]) {
+        for (NSString *name in wq_list(dir, NULL) ?: @[]) {
             NSString *child = [dir stringByAppendingPathComponent:name];
             struct stat st;
             if (!wq_stat(child, &st)) continue;
@@ -1954,8 +1954,8 @@ static NSString *WQSHA1Hex(NSData *data) {
     NSUInteger totalCount = 0;
 
     // App bundles first: names + bundle ids + .app size.
-    NSArray<NSString *> *bundleDirs = wq_list(bundleRoot, nil) ?: @[];
-    NSArray<NSString *> *dataDirs = wq_list(dataRoot, nil) ?: @[];
+    NSArray<NSString *> *bundleDirs = wq_list(bundleRoot, NULL) ?: @[];
+    NSArray<NSString *> *dataDirs = wq_list(dataRoot, NULL) ?: @[];
     totalCount = bundleDirs.count + dataDirs.count;
 
     for (NSString *dir in bundleDirs) { @autoreleasepool {
@@ -1963,7 +1963,7 @@ static NSString *WQSHA1Hex(NSData *data) {
         NSString *container = [bundleRoot stringByAppendingPathComponent:dir];
         wq_grant(container);
         NSString *appPath = nil;
-        for (NSString *name in wq_list(container, nil) ?: @[]) {
+        for (NSString *name in wq_list(container, NULL) ?: @[]) {
             if ([name.pathExtension isEqualToString:@"app"]) {
                 appPath = [container stringByAppendingPathComponent:name];
                 break;
@@ -2024,14 +2024,16 @@ static NSString *WQSHA1Hex(NSData *data) {
            done:(NSUInteger)done total:(NSUInteger)total
 {
     NSArray<NSDictionary *> *snapshot = [byBundle.allValues
-        sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        sortedArrayUsingComparator:^NSComparisonResult(id aObj, id bObj) {
+            NSDictionary *a = aObj;
+            NSDictionary *b = bObj;
             unsigned long long sa = [a[@"size"] unsignedLongLongValue];
             unsigned long long sb = [b[@"size"] unsignedLongLongValue];
             return sa < sb ? NSOrderedDescending
                  : sa > sb ? NSOrderedAscending : NSOrderedSame;
         }];
     // Deep-copy dicts: background keeps mutating the originals.
-    NSMutableArray *copies = [NSMutableArray array];
+    NSMutableArray<NSDictionary *> *copies = [NSMutableArray array];
     unsigned long long grand = 0;
     for (NSDictionary *e in snapshot) {
         [copies addObject:[e copy]];
@@ -2057,7 +2059,10 @@ static NSString *WQSHA1Hex(NSData *data) {
     NSString *q = self.navigationItem.searchController.searchBar.text;
     if (!q.length) { self.filtered = self.entries; return; }
     self.filtered = [self.entries filteredArrayUsingPredicate:
-        [NSPredicate predicateWithBlock:^BOOL(NSDictionary *e, NSDictionary *b) {
+        [NSPredicate predicateWithBlock:^BOOL(id evaluatedObject,
+                                              NSDictionary *bindings) {
+            (void)bindings;
+            NSDictionary *e = evaluatedObject;
             return [e[@"name"] localizedCaseInsensitiveContainsString:q] ||
                    [e[@"bundle"] localizedCaseInsensitiveContainsString:q];
         }]];
@@ -2065,6 +2070,7 @@ static NSString *WQSHA1Hex(NSData *data) {
 
 - (void)updateSearchResultsForSearchController:(UISearchController *)controller
 {
+    (void)controller;
     [self applyFilter];
     [self.tableView reloadData];
 }
@@ -2072,6 +2078,8 @@ static NSString *WQSHA1Hex(NSData *data) {
 - (NSInteger)tableView:(UITableView *)tableView
  numberOfRowsInSection:(NSInteger)section
 {
+    (void)tableView;
+    (void)section;
     return (NSInteger)self.filtered.count;
 }
 
