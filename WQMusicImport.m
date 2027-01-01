@@ -13,7 +13,8 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <sys/stat.h>
 
-@class WQStorageInspectorViewController;
+@interface WQStorageInspectorViewController : UITableViewController <UISearchResultsUpdating>
+@end
 
 static NSString *const kWQMusicDir = @"/private/var/mobile/Media/iTunes_Control/Music";
 static NSString *const kWQMediaDatabase =
@@ -1869,7 +1870,7 @@ static NSString *WQSHA1Hex(NSData *data) {
 
 #pragma mark - Storage Inspector
 
-@interface WQStorageInspectorViewController : UITableViewController <UISearchResultsUpdating>
+@interface WQStorageInspectorViewController ()
 @property (nonatomic, strong) NSMutableArray<NSDictionary *> *entries;
 @property (nonatomic, strong) NSArray<NSDictionary *> *filtered;
 @property (nonatomic, strong) UILabel *totalLabel;
